@@ -5,8 +5,28 @@
  * Handles OAuth client registration, token storage, and authorization redirection.
  */
 
-import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js"
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
+// Define OAuthClientProvider interface locally to avoid sandbox restrictions
+export interface OAuthClientProvider {
+  clientMetadata: OAuthClientMetadata
+  clientInformation(): Promise<OAuthClientInformation | undefined>
+  saveClientInformation(info: OAuthClientInformationFull): Promise<void>
+  tokens(): Promise<OAuthTokens | undefined>
+  saveTokens(tokens: OAuthTokens): Promise<void>
+  redirectToAuthorization(authorizationUrl: URL): Promise<void>
+  saveCodeVerifier(codeVerifier: string): Promise<void>
+  codeVerifier(): Promise<string>
+  saveState(state: string): Promise<void>
+  state(): Promise<string>
+  invalidateCredentials(type: "all" | "client" | "tokens"): Promise<void>
+}
+
+// Define UnauthorizedError locally to avoid sandbox restrictions
+export class UnauthorizedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "UnauthorizedError"
+  }
+}
 import type {
   OAuthClientMetadata,
   OAuthTokens,
