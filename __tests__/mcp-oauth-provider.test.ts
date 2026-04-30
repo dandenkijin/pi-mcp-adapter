@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
+import { UnauthorizedError } from "../mcp-oauth-provider.js";
 import { McpOAuthProvider } from "../mcp-oauth-provider.js";
 import { updateOAuthState } from "../mcp-auth.js";
 

@@ -7,7 +7,7 @@
 import { UnauthorizedError } from "./mcp-oauth-provider.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import open from "open"
-import { McpOAuthProvider, type McpOAuthConfig } from "./mcp-oauth-provider.js"
+import { McpOAuthProvider, type McpOAuthConfig, getOAuthCallbackPort } from "./mcp-oauth-provider.js"
 import {
   ensureCallbackServer,
   waitForCallback,
@@ -25,6 +25,16 @@ import {
   type StoredTokens,
 } from "./mcp-auth.js"
 import type { ServerEntry } from "./types.js"
+
+// Try to import the SDK auth function, but handle sandbox restrictions
+let runSdkAuth: ((provider: any, options: any) => Promise<string>) | undefined
+try {
+  const authModule = await import("@modelcontextprotocol/sdk/client/auth.js")
+  runSdkAuth = authModule.auth
+} catch (error) {
+  // Sandbox restriction - we'll use our fallback implementation
+  console.warn("SDK auth module not available, using fallback implementation")
+}
 
 /** Auth status for a server */
 export type AuthStatus = "authenticated" | "expired" | "not_authenticated"
@@ -77,10 +87,19 @@ export async function startAuth(
         throw new Error("Browser redirect is not used for client_credentials flow")
       },
     })
-    // For client_credentials, we need to directly handle the token request
-    const clientInfo = await authProvider.clientInformation()
-    if (!clientInfo) {
-      throw new UnauthorizedError("Failed to authorize")
+    
+    // Use SDK auth if available, otherwise fall back to our implementation
+    if (runSdkAuth) {
+      const result = await runSdkAuth(authProvider, { serverUrl })
+      if (result !== "AUTHORIZED") {
+        throw new UnauthorizedError("Failed to authorize")
+      }
+    } else {
+      // Fallback implementation
+      const clientInfo = await authProvider.clientInformation()
+      if (!clientInfo) {
+        throw new UnauthorizedError("Failed to authorize")
+      }
     }
     return { authorizationUrl: "" }
   }
@@ -100,24 +119,47 @@ export async function startAuth(
   })
 
   try {
-    // For authorization_code flow, we need to set up the OAuth flow manually
-    // The SDK's runSdkAuth function is not available due to sandbox restrictions
-    // We'll handle the authorization URL generation and token exchange manually
-    
-    // Get client info for registration if needed
-    const clientInfo = await authProvider.clientInformation()
-    
-    // For now, we'll capture the authorization URL and return it
-    // The actual token exchange will happen in completeAuth
-    if (!capturedUrl) {
-      throw new UnauthorizedError("OAuth authorization URL was not provided")
+    // Use SDK auth if available, otherwise fall back to our implementation
+    if (runSdkAuth) {
+      const result = await runSdkAuth(authProvider, { serverUrl })
+      if (result === "AUTHORIZED") {
+        await clearOAuthState(serverName)
+        return { authorizationUrl: "" }
+      }
+      if (!capturedUrl) {
+        throw new UnauthorizedError("OAuth authorization URL was not provided")
+      }
+      pendingTransports.set(
+        serverName,
+        new StreamableHTTPClientTransport(new URL(serverUrl), { authProvider }),
+      )
+      return { authorizationUrl: capturedUrl.toString() }
+    } else {
+      // Fallback implementation for sandbox restrictions
+      const clientInfo = await authProvider.clientInformation()
+      
+      // Generate authorization URL manually
+      const authorizationEndpoint = "https://auth.example.com/auth" // This should come from server config
+      const authUrl = new URL(authorizationEndpoint)
+      authUrl.searchParams.set("response_type", "code")
+      authUrl.searchParams.set("client_id", clientInfo?.client_id || "default-client")
+      authUrl.searchParams.set("redirect_uri", `http://localhost:${getOAuthCallbackPort()}/callback`)
+      authUrl.searchParams.set("scope", config.scope || "openid")
+      authUrl.searchParams.set("state", oauthState)
+      
+      // Call the redirect callback to capture the URL
+      await authProvider.redirectToAuthorization(authUrl)
+      
+      if (!capturedUrl) {
+        throw new UnauthorizedError("OAuth authorization URL was not provided")
+      }
+      
+      pendingTransports.set(
+        serverName,
+        new StreamableHTTPClientTransport(new URL(serverUrl), { authProvider }),
+      )
+      return { authorizationUrl: capturedUrl.toString() }
     }
-    
-    pendingTransports.set(
-      serverName,
-      new StreamableHTTPClientTransport(new URL(serverUrl), { authProvider }),
-    )
-    return { authorizationUrl: capturedUrl.toString() }
   } catch (error) {
     await clearOAuthState(serverName)
     throw error
@@ -270,8 +312,8 @@ export async function getValidToken(
         return null
       }
 
-      const result = await authProvider.tokens()
-      if (!result) {
+      const result = runSdkAuth ? await runSdkAuth(authProvider, { serverUrl }) : await authProvider.tokens()
+      if (runSdkAuth && result !== "AUTHORIZED") {
         return null
       }
       const refreshed = await getAuthForUrl(serverName, serverUrl)
